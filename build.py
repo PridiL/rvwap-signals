@@ -1,7 +1,10 @@
 """Rolling VWAP Signals - cloud build, runs every hour on GitHub Actions.
 
-Publishes https://pridil.github.io/rvwap-signals/ with two tabs:
+Publishes https://pridil.github.io/rvwap-signals/ with these tabs:
 
+  Overview every symbol on one line: price against the 1H, 4H and Daily RVWAP, slope and last cross on
+           each, plus the crosses on the latest 1H, 4H and Daily candle. Clicking any symbol on the page
+           opens its chart (close against RVWAP, crosses marked) from charts.json.
   Hourly   every symbol's last closed 1H price against its Daily VWAP and its 1H Rolling
            VWAP, plus the 1H closes that crossed the 1H RVWAP this hour
            (cross up = LONG, cross down = SHORT).
@@ -51,14 +54,14 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 SITE = "https://pridil.github.io/rvwap-signals/"
-DESK = "https://pridil.github.io/ai-trade-desk/"
+HUB = "https://pridil.github.io/dashboards/"
 UTC = timezone.utc
 BKK = ZoneInfo("Asia/Bangkok")
 NY = ZoneInfo("America/New_York")
 
 # ---------------------------------------------------------------- universe
 # "Pridi Forex" TradingView watchlist: the 28 OANDA pairs and one CFD per index
-# (same list as the AI Trade Desk).
+# (28 pairs, 9 indices).
 FX = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD",
       "EURGBP", "EURJPY", "EURCHF", "EURCAD", "EURAUD", "EURNZD",
       "GBPJPY", "GBPCHF", "GBPCAD", "GBPAUD", "GBPNZD",
@@ -87,6 +90,7 @@ BACKFILL = 48        # bars back to look for crosses a skipped run missed
 REC_FILE = "recommendations.json"   # day-by-day record of every 1H cross, by Bangkok day
 REC_FILE_4H = "recommendations_4h.json"   # the same for 4H crosses
 REC_FILE_1D = "recommendations_1d.json"   # the same for daily crosses at the US close (New York date)
+CHART_BARS = 120     # closed candles per symbol and timeframe in charts.json (the click-a-pair chart)
 DAILY_START = "2026-11-02"   # first US trading day the daily record back-fills to
 
 
@@ -432,6 +436,11 @@ def esc(s):
     return html.escape(str(s if s is not None else ""), quote=True)
 
 
+def pair(sym):
+    """Symbol as a button; the page script opens its chart."""
+    return f"<button type='button' class='pl' data-p='{esc(sym)}'>{esc(sym)}</button>"
+
+
 def fmt(x, dp):
     return f"{x:.{dp}f}" if isinstance(x, (int, float)) else "–"
 
@@ -494,7 +503,7 @@ def record(state, tf, since):
             cells.append(f'<td class="{cls}">{o["native"]:+} {x["unit"]} ({o["atr"]:+}A){"" if o["final"] else " …"}'
                          f'{" <span class=mut>S</span>" if o["stop_hit"] else ""}</td>')
         dp = x["decimals"]
-        rows.append(f"<tr><td class='l'>{esc(x['bar_close_bkk'])}</td><td class='l'><b>{esc(x['symbol'])}</b></td>"
+        rows.append(f"<tr><td class='l'>{esc(x['bar_close_bkk'])}</td><td class='l'>{pair(x['symbol'])}</td>"
                     f"<td class='l'><span class='dir {x['direction']}'>{x['direction']}</span> <span class='grade g{x['grade']}'>{x['grade']}</span></td>"
                     f"<td>{x['entry']:.{dp}f}</td><td>{x['stop']:.{dp}f}</td>{''.join(cells)}</tr>")
     body = "".join(rows) or f'<tr><td colspan="{5 + len(hz)}" class="l mut">No signals logged yet.</td></tr>'
@@ -506,6 +515,15 @@ def record(state, tf, since):
             f'<p class="small mut">Result = close {bars_txt} {tf} bars after the signal vs the signal close, in the signal direction; '
             f'A = multiples of the {tf} ATR at entry. S = the stop ref was touched inside that window. "…" = still open. '
             f'Logged from {since}. Showing the latest 150.</p>')
+
+
+def chips(lst, d):
+    if not lst:
+        return '<span class="mut">–</span>'
+    return "".join(
+        f"<button type='button' class='chip {d}' data-p='{esc(sym)}' title='close {fmt(st['close'], dp)} · RVWAP {fmt(st['rvwap'], dp)} · "
+        f"{(st['dist_atr'] or 0):+.2f} ATR · grade {g}'>{esc(sym)}<i>{g}</i></button>"
+        for sym, g, st, dp in sorted(lst, key=lambda r: r[0]))
 
 
 def by_candle(series_map, tf, clock, n):
@@ -531,26 +549,107 @@ def by_candle(series_map, tf, clock, n):
         if slot["bars"] < 3 and not (slot["LONG"] or slot["SHORT"]):
             continue   # market shut, not a real candle for the board
 
-        def chips(lst, d):
-            if not lst:
-                return '<span class="mut">–</span>'
-            return "".join(
-                f"<span class='chip {d}' title='close {fmt(st['close'], dp)} · RVWAP {fmt(st['rvwap'], dp)} · "
-                f"{(st['dist_atr'] or 0):+.2f} ATR · grade {g}'>{esc(sym)}<i>{g}</i></span>"
-                for sym, g, st, dp in sorted(lst))
         cur = " class='now'" if ct == clock else ""
         n_all = len(slot["LONG"]) + len(slot["SHORT"])
         out.append(f"<tr{cur}><td class='l'>{bkk_str(ct, False)}</td><td>{n_all}</td>"
-                   f"<td class='l wrapc'>{chips(slot['LONG'], 'LONG')}</td><td class='l wrapc'>{chips(slot['SHORT'], 'SHORT')}</td></tr>")
+                   f"<td class='l wrapc'><div>{chips(slot['LONG'], 'LONG')}</div></td><td class='l wrapc'><div>{chips(slot['SHORT'], 'SHORT')}</div></td></tr>")
     head = ("<tr><th class='l'>Candle closed (BKK)</th><th>Crosses</th><th class='l'>Crossed up → LONG</th>"
             "<th class='l'>Crossed down → SHORT</th></tr>")
-    return table(head, out, "No candles in this window.")
+    return table(head, out, "No candles in this window.", cls="candles")
 
 
-def table(head, rows, empty):
+def table(head, rows, empty, sort=False, cls=""):
     if not rows:
         return f'<div class="box small">{empty}</div>'
-    return f'<div class="hist box"><table><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table></div>'
+    return f'<div class="hist box"><table class="{"sortable" if sort else cls}"><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table></div>'
+
+
+# ---------------------------------------------------------------- overview tab
+OV_HEAD = ("<tr class='grp'><th></th><th colspan='2'></th><th class='l g' colspan='3'><span>1H RVWAP</span></th><th class='l g' colspan='3'><span>4H RVWAP</span></th>"
+           "<th class='l g' colspan='3'><span>Daily RVWAP</span></th></tr>"
+           "<tr><th class='l'>Pair</th><th>Price</th><th>vs Daily VWAP</th>"
+           + "<th class='l g'>Price is (ATR)</th><th class='l'>Slope</th><th class='l'>Last cross</th>" * 3 + "</tr>")
+CCY = ["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD"]
+
+
+def ov_cells(S, clock):
+    if S is None or S.rv[S.last] is None:
+        return "<td class='l g mut'>–</td><td class='l mut'>–</td><td class='l mut'>–</td>", ""
+    st, sl = S.state(), slope_info(S)
+    sg = sl["sign"] if sl else 0
+    slope = ("<span class='above'>&#9650; up</span>" if sg > 0 else "<span class='below'>&#9660; down</span>" if sg < 0 else "flat")
+    lu, ld = S.since(S.ups), S.since(S.dns)
+    if lu is None and ld is None:
+        last = "<td class='l mut'>–</td>"
+    else:
+        up = ld is None or (lu is not None and lu < ld)
+        ago = lu if up else ld
+        new = ago == 0 and S.close_ts() == clock
+        txt = f"{'&#8593;' if up else '&#8595;'} {'new' if new else 'latest' if ago == 0 else f'{ago} ago'}"
+        last = (f"<td class='l' data-v='{ago}'><span class='dir {'LONG' if up else 'SHORT'}'>{txt}</span></td>" if new else
+                f"<td class='l' data-v='{ago}'><span class='{'above' if up else 'below'}'>{txt[:7]}</span><span class='mut'>{txt[7:]}</span></td>")
+    d = st["dist_atr"] or 0
+    return (f"<td class='l g {st['side']}' data-v='{d:.4f}'>{st['side']} {d:+.2f}</td><td class='l' data-v='{sg}'>{slope}</td>{last}", st["side"])
+
+
+def overview_tab(view, h1, h4, hd, clock1, clock4, clockd):
+    cards = []
+    for name, m, clock, key, when in (
+            ("1H candle", h1, clock1, "h1", f"closed {bkk_str(clock1, False)}"),
+            ("4H candle", h4, clock4, "h4", f"closed {bkk_str(clock4, False)}"),
+            ("Daily candle", hd, clockd, "recd",
+             f"US close {datetime.fromtimestamp(clockd, NY):%a %d %b}" if clockd else "no data")):
+        got = {"LONG": [], "SHORT": []}
+        for s, S in m.items():
+            d = S.cross_at(S.last) if S.close_ts() == clock else None
+            if d:
+                st = S.state()
+                got[d].append((s, grade(st, 1 if d == "LONG" else -1), st, S.dp))
+        n = len(got["LONG"]) + len(got["SHORT"])
+        cards.append(f'<div class="box nc"><h3>{name} <span class="mut">{when}</span></h3>'
+                     f'<p class="big">{n} cross{"" if n == 1 else "es"}</p>'
+                     f'<div class="cr"><span>Up</span><div>{chips(got["LONG"], "LONG")}</div></div>'
+                     f'<div class="cr"><span>Down</span><div>{chips(got["SHORT"], "SHORT")}</div></div>'
+                     f'<a class="small" href="#{key}">{"Daily record" if key == "recd" else name[:2] + " details"} &rarr;</a></div>')
+    rows = []
+    for s in TV:
+        if s not in view:
+            continue
+        S, v = h1[s], view[s]
+        (c1, a1), (c4, a4), (cd, ad) = ov_cells(S, clock1), ov_cells(h4.get(s), clock4), ov_cells(hd.get(s), clockd)
+        grp = "idx" if s in INDICES else f"fx {s[:3]} {s[3:]}"
+        rows.append(f"<tr data-sym='{esc(s)}' data-grp='{grp}' data-a1='{a1}' data-a4='{a4}' data-ad='{ad}'><td class='l'>{pair(s)}</td>"
+                    f"<td>{fmt(S.c[-1], S.dp)}</td>{sgn_fmt(v['d_native'], 1)}{c1}{c4}{cd}</tr>")
+    side = lambda k, lbl: (f'<label>{lbl}<select id="{k}"><option value="">Any</option><option value="above">Above</option>'
+                           '<option value="below">Below</option></select></label>')
+    return f"""
+<div class="cards">{''.join(cards)}</div>
+<div class="filters" id="ov-filters">
+<label>Show<select id="ov-grp"><option value="">All 37 markets</option><option value="fx">FX pairs</option><option value="idx">Indices</option>
+{''.join(f'<option value="{c}">{c} pairs</option>' for c in CCY)}</select></label>
+<span class="small mut">Price vs RVWAP:</span>{side('ov-a1', '1H')}{side('ov-a4', '4H')}{side('ov-ad', 'Daily')}
+<button type="button" class="fbtn" id="ov-reset">Clear filters</button><span class="small mut" id="ov-count"></span></div>
+{table(OV_HEAD, rows, 'No data.', True)}
+<p class="small mut">Click a pair for its chart, or a column heading to sort.</p>
+<p class="rule"><b>Price is</b> = the last closed candle of that timeframe above or below its Rolling VWAP, with the distance in that timeframe&rsquo;s ATR.
+<b>Slope</b> = that RVWAP against one candle earlier. <b>Last cross</b> = how many candles ago the close last crossed that RVWAP, and which way (&#8593; up = LONG,
+&#8595; down = SHORT); a filled label marked <b>new</b> = it crossed on the candle that has just closed. <b>vs Daily VWAP</b> is in pips (FX) or index points.
+The 1H columns change every hour, 4H when a 4H candle closes, Daily at the US close (17:00 New York). The small letter on each cross is its grade.
+All timeframes pointing the same way is a description, not a stronger signal: over 10 years, filtering crosses by the bigger timeframe did not improve results (Backtest tab).</p>"""
+
+
+def chart_data(h1, h4, hd, clock1):
+    """Last CHART_BARS closed candles per symbol: close time (minutes UTC), close, RVWAP, and the crosses."""
+    out = {"clock": int(clock1), "tv": TV, "dp": {s: decimals(s) for s in h1}, "pip": {s: pip_size(s) for s in h1}, "tf": {}}
+    for tf, m in (("1H", h1), ("4H", h4), ("1D", hd)):
+        out["tf"][tf] = {}
+        for s, S in m.items():
+            idx = [i for i in range(max(0, S.last - CHART_BARS + 1), S.last + 1) if S.rv[i] is not None]
+            x = [[k, 1 if S.cross_at(i) == "LONG" else -1, grade(S.state(i), 1 if S.cross_at(i) == "LONG" else -1)]
+                 for k, i in enumerate(idx) if S.cross_at(i)]
+            out["tf"][tf][s] = {"t": [int(S.close_ts(i) // 60) for i in idx], "c": [S.c[i] for i in idx],
+                                "r": [round(S.rv[i], S.dp + 1) for i in idx], "x": x}
+    return out
 
 
 # ---------------------------------------------------------------- hourly tab
@@ -573,7 +672,7 @@ def hourly_tab(view, h1, h4, clock1, state1):
         v, S = view[s], h1[s]
         sgn = 1 if v["signal"] == "LONG" else -1
         dv = v["dvwap"]
-        fr.append(f"<tr><td class='l'><b>{esc(s)}</b>{v['eqw']}</td><td class='l'><span class='dir {v['signal']}'>{v['signal']}</span></td>"
+        fr.append(f"<tr><td class='l'>{pair(s)}{v['eqw']}</td><td class='l'><span class='dir {v['signal']}'>{v['signal']}</span></td>"
                   f"<td><span class='grade g{v['grade']}'>{v['grade']}</span></td><td>{fmt(S.c[-1], S.dp)}</td>"
                   f"<td>{fmt(v['st']['rvwap'], S.dp)}</td>{sgn_fmt(v['st']['dist_atr'])}<td>{fmt(dv, S.dp)}</td>"
                   f"{sgn_fmt(v['d_native'], 1)}<td class='l {v['side4']}'>{esc(v['side4'])}</td>"
@@ -588,10 +687,10 @@ def hourly_tab(view, h1, h4, clock1, state1):
         lc_txt = ("<span class='mut'>none in window</span>" if lc is None else
                   f"<span class='{'above' if lc[0] == 'up' else 'below'}'>{'↑ up' if lc[0] == 'up' else '↓ down'}</span> "
                   f"<span class='mut'>{bars_ago(lc[1])}</span>")
-        board.append(f"<tr><td class='l'><b>{esc(s)}</b>{v['eqw']}{stale}</td><td>{fmt(S.c[-1], S.dp)}</td>"
+        board.append(f"<tr><td class='l'>{pair(s)}{v['eqw']}{stale}</td><td>{fmt(S.c[-1], S.dp)}</td>"
                      f"<td>{fmt(v['dvwap'], S.dp)}</td>{sgn_fmt(v['d_native'], 1)}{sgn_fmt(v['d_atr'], 2, False)}"
                      f"<td>{fmt(v['st']['rvwap'], S.dp)}</td>{sgn_fmt(v['st']['dist_native'], 1)}{sgn_fmt(v['st']['dist_atr'], 2, False)}"
-                     f"<td class='l'>{lc_txt}</td><td class='l {v['side4']}'>{esc(v['side4'])}</td>"
+                     f"<td class='l' data-v='{'' if lc is None else lc[1]}'>{lc_txt}</td><td class='l {v['side4']}'>{esc(v['side4'])}</td>"
                      f"<td class='l {v['align_cls']}'>{v['align']}</td></tr>")
 
     n = len(syms)
@@ -615,9 +714,9 @@ Grades and stop refs work as on the 4-hour tab, measured in 1H ATR. Distances ar
 <section><h3>1H crosses this hour</h3>{table(H1_HEAD, fr, 'No 1H close crossed its 1H Rolling VWAP this hour.')}</section>
 <section><h3>Every 1H candle, last 24 hours - all symbols that crossed</h3>{by_candle(h1, '1H', clock1, 24)}
 <p class="small mut">Every cross is listed, whatever its grade - nothing is filtered out. The letter after each symbol is its grade (a label for your own screening);
-hover a symbol for its close, RVWAP and distance. Built from the bars each hour, so it is complete even if an hourly run was skipped. Weekend hours are left out.</p></section>
-<section><h3>Whole board - price against Daily VWAP and 1H RVWAP</h3>{table(BOARD_HEAD, board, 'No data.')}
-<p class="small mut">Sorted by distance from the 1H RVWAP in 1H ATR. "Last bar" = that market has not printed a new 1H candle this hour (closed or on a break).</p></section>
+click a symbol for its chart, or hover for its close, RVWAP and distance. Built from the bars each hour, so it is complete even if an hourly run was skipped. Weekend hours are left out.</p></section>
+<section><h3>Whole board - price against Daily VWAP and 1H RVWAP</h3>{table(BOARD_HEAD, board, 'No data.', True)}
+<p class="small mut">Sorted by distance from the 1H RVWAP in 1H ATR; click a column heading to sort by it. "Last bar" = that market has not printed a new 1H candle this hour (closed or on a break).</p></section>
 <section><h3>History of the 1H rule (last ~500 1H bars per symbol, all symbols pooled)</h3>{pooled(h1, '1H')}
 <p class="small mut">Close 4 / 12 / 24 bars after every past 1H cross, in the cross direction: win % · average move in 1H ATR. A hint, not proof.</p></section>
 <section><h3>Track record of 1H signals shown on this page</h3>{record(state1, '1H', since)}</section>"""
@@ -672,7 +771,7 @@ def slope_tab(sl, clock1, clock4, clockd):
         txt, cls, _ = both(v)
         sg = {k: {1: "pos", -1: "neg"}.get((v[k] or {}).get("sign", 0), "flat") for k in ("1H", "4H", "1D")}
         rows.append(f"<tr data-sym='{esc(s)}' data-s1h='{sg['1H']}' data-s4h='{sg['4H']}' data-s1d='{sg['1D']}'>"
-                    f"<td class='l'><b>{esc(s)}</b></td>{slope_cells(v['1H'], 'candle')}{slope_cells(v['4H'], 'candle')}{slope_cells(v['1D'], 'day')}"
+                    f"<td class='l'>{pair(s)}</td>{slope_cells(v['1H'], 'candle')}{slope_cells(v['4H'], 'candle')}{slope_cells(v['1D'], 'day')}"
                     f"<td class='l {cls}'>{txt}</td></tr>")
     n = len(sl)
     p1 = sum(1 for v in sl.values() if (v["1H"] or {}).get("sign", 0) > 0)
@@ -701,8 +800,8 @@ the Daily columns when the daily candle closes at the US close (17:00 New York).
          for k, lbl in (("s1h", "1H"), ("s4h", "4H"), ("s1d", "Daily")))}
 <button type="button" class="fbtn" id="f-reset">Clear filters</button>
 <span class="small mut" id="f-count"></span></div>
-{table(SLOPE_HEAD, rows, 'No data.')}
-<p class="small mut">Sorted: all three positive first, then mixed, then all three negative. Pick a pair, and/or set any timeframe to Positive or
+{table(SLOPE_HEAD, rows, 'No data.', True)}
+<p class="small mut">Sorted: all three positive first, then mixed, then all three negative; click a column heading to sort by it. Pick a pair, and/or set any timeframe to Positive or
 Negative to keep only the pairs whose slope matches; filters combine (e.g. 1H, 4H and Daily all Positive).</p>"""
 
 
@@ -814,7 +913,7 @@ def rec_tab(rec, h1, clock1, tf="1H"):
                 fav += nat > 0
             dist = "<td class='mut'>–</td>" if nat is None else \
                 f"<td class='{'pos' if nat > 0 else 'neg' if nat < 0 else 'mut'}'>{nat:+.1f} {x['unit']}</td>"
-            rows.append(f"<tr><td class='l'>{esc(x['time_bkk'])}</td><td class='l'><b>{esc(x['symbol'])}</b></td>"
+            rows.append(f"<tr data-sym='{esc(x['symbol'])}' data-d='{x['direction']}' data-g='{x['grade']}'><td class='l'>{esc(x['time_bkk'])}</td><td class='l'>{pair(x['symbol'])}</td>"
                         f"<td class='l'><span class='dir {x['direction']}'>{x['direction']}</span></td>"
                         f"<td><span class='grade g{x['grade']}'>{x['grade']}</span></td><td>{x['cross_rate']:.{dp}f}</td>"
                         f"<td>{fmt(cur, dp)}</td>{dist}{sgn_fmt(a, 2)}</tr>")
@@ -825,6 +924,14 @@ def rec_tab(rec, h1, clock1, tf="1H"):
         blocks.append(f"<details class='day'{' open' if k == 0 else ''}><summary>{summ}</summary>"
                       f"{table(REC_HEAD, rows, 'No crosses this day.')}</details>")
     body = "".join(blocks) or '<div class="box small">No recommendations recorded yet.</div>'
+    if blocks:
+        seen = {x["symbol"] for day in days[:REC_DAYS_SHOWN] for x in rec["days"][day]}
+        opts = "".join(f'<option value="{esc(s)}">{esc(s)}</option>' for s in TV if s in seen)
+        body = f"""<div class="filters recf">
+<label>Pair<select data-f="sym"><option value="">All pairs</option>{opts}</select></label>
+<label>Signal<select data-f="d"><option value="">Both</option><option value="LONG">Long</option><option value="SHORT">Short</option></select></label>
+<label>Grade<select data-f="g"><option value="">Any</option><option value="A">A</option><option value="B">B</option><option value="C">C</option></select></label>
+<button type="button" class="fbtn">Clear filters</button><span class="small mut cnt"></span></div>""" + body
     older = (f'<p class="small mut">Showing the latest {REC_DAYS_SHOWN} days; older days are in the download.</p>'
              if len(days) > REC_DAYS_SHOWN else "")
     return f"""
@@ -858,7 +965,7 @@ def four_tab(h4, clock4, state4):
         g = grade(st, sgn)
         eqw = "" if S.use_vol else ' <span class="mut">equal-wt</span>'
         when = "" if fresh else f" <span class=mut>{bars_ago(ago)}</span>"
-        return (g, f"<tr><td class='l'><b>{esc(sym)}</b>{eqw}</td><td class='l'><span class='dir {d}'>{d}</span>{when}</td>"
+        return (g, f"<tr><td class='l'>{pair(sym)}{eqw}</td><td class='l'><span class='dir {d}'>{d}</span>{when}</td>"
                 f"<td><span class='grade g{g}'>{g}</span></td><td>{fmt(st['close'], S.dp)}</td><td>{fmt(st['rvwap'], S.dp)}</td>"
                 f"{sgn_fmt(st['dist_atr'], 2, False)}{sgn_fmt(st['slope'], 2, False)}<td>{st['whips']}</td>"
                 f"<td>{esc(st['vs_sma200'])}</td><td>{fmt(S.stop_ref(S.last, sgn), S.dp)}</td>"
@@ -883,7 +990,7 @@ def four_tab(h4, clock4, state4):
         if st["rvwap"] is None:
             continue
         last = min([x for x in (S.since(S.ups), S.since(S.dns)) if x is not None], default=None)
-        board.append(f"<tr><td class='l'><b>{esc(s)}</b></td><td class='l {st['side']}'>{esc(st['side'])}</td>"
+        board.append(f"<tr><td class='l'>{pair(s)}</td><td class='l {st['side']}'>{esc(st['side'])}</td>"
                      f"<td class='{st['side']}'>{(st['dist_atr'] or 0):+.2f}</td><td>{S.run_len()}</td>"
                      f"<td>{'–' if last is None else last}</td>{sgn_fmt(st['slope'], 2, False)}"
                      f"<td>{st['whips']}</td><td>{fmt(st['close'], S.dp)}</td><td>{fmt(st['rvwap'], S.dp)}</td></tr>")
@@ -898,10 +1005,10 @@ C = hair-thin (&lt;0.15 ATR) or whipsawing (&ge;6 crosses). Stop ref = beyond RV
 This tab changes only when a new 4H candle closes.</p>
 <section><h3>Fresh crosses on the last 4H candle</h3>{table(SIG_HEAD, [r for _, r in fr], 'No 4H close crossed its Rolling VWAP on this candle.')}</section>
 <section><h3>Every 4H candle, last 5 days - all symbols that crossed</h3>{by_candle(h4, '4H', clock4, 30)}
-<p class="small mut">Every cross is listed, whatever its grade - nothing is filtered out. The letter after each symbol is its grade; hover a symbol for its close,
+<p class="small mut">Every cross is listed, whatever its grade - nothing is filtered out. The letter after each symbol is its grade; click a symbol for its chart, or hover for its close,
 RVWAP and distance. A few index feeds print a short 4H candle at their session open, so an odd time can appear with just those indices.</p></section>
 <section><h3>Crossed 1-3 bars ago and still holding</h3>{table(SIG_HEAD, [r for _, r in lv], 'None.')}</section>
-<section><h3>Whole board - where price sits against the 4H RVWAP</h3>{table(bhead, board, 'No data.')}</section>
+<section><h3>Whole board - where price sits against the 4H RVWAP</h3>{table(bhead, board, 'No data.', True)}</section>
 <section><h3>History of this rule (last ~450 4H bars per symbol, all symbols pooled)</h3>{pooled(h4, '4H')}
 <p class="small mut">Close 6 / 18 / 30 bars after every past cross, in the cross direction: win % · average move in 4H ATR at the cross. Small per-symbol samples (~30) - a hint, not proof.</p></section>
 <section><h3>Track record of 4H signals shown on this page</h3>{record(state4, '4H', '19 Nov 2026')}</section>"""
@@ -951,17 +1058,60 @@ details.day>.hist,details.day>.box{margin-top:4px}
 .filters select{font:inherit;font-size:13px;padding:5px 8px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 .fbtn{font:inherit;font-size:13px;padding:5px 12px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--ink2);cursor:pointer}
 tr[hidden]{display:none}
+:root{--s1:#2a78d6;--s2:#eb6834;--warn:#8a5a00;--warnbg:#fff3d6}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--s1:#4d94e8;--s2:#d95926;--warn:#f2c14e;--warnbg:#33280d}}
+:root[data-theme="dark"]{--s1:#4d94e8;--s2:#d95926;--warn:#f2c14e;--warnbg:#33280d}
+header.top{margin-bottom:6px}
+.tabs{position:sticky;top:0;z-index:5;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;background:var(--bg);padding:8px 0;margin:0 0 10px}
+.tabs::-webkit-scrollbar{display:none}.tab{flex:none;white-space:nowrap}
+:is(.tab,.fbtn,.pl,.chip,select,summary,th):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fresh.late{color:var(--warn);background:var(--warnbg);padding:2px 8px;border-radius:5px}
+#newbar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:20;font:inherit;font-weight:600;padding:10px 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer;box-shadow:0 4px 18px rgba(0,0,0,.25)}
+.pl{font:inherit;font-weight:700;color:inherit;background:none;border:0;padding:0;cursor:pointer}.pl:hover{color:var(--accent);text-decoration:underline}
+button.chip{font-family:inherit;border:0;line-height:1.5;cursor:pointer}button.chip:hover{filter:brightness(.95)}
+.how{margin:0 0 14px}.how>summary{cursor:pointer;color:var(--accent);font-size:13px}.how>.rule{margin:6px 0 0}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}
+.nc h3{font-size:14px;margin:0}.nc h3 span{font-weight:400;font-size:12.5px;margin-left:4px}.nc .big{font-size:19px;font-weight:600;margin:4px 0 6px}
+.cr{display:grid;grid-template-columns:44px 1fr;font-size:12.5px;color:var(--ink2);margin-bottom:4px}.cr>span{padding-top:3px}
+.hist.box{padding:6px 12px 8px 0}.hist table tr>:first-child{position:sticky;left:0;z-index:1;background:var(--card);padding-left:14px}
+.hist table tr.now>:first-child{background:var(--chip)}
+.hist tr.grp th{border-bottom:0;color:var(--ink2);font-weight:600;padding-bottom:0}.hist table .g{border-left:1px solid var(--line);padding-left:12px}
+.hist tr.grp th span{position:sticky;left:96px}
+.sortable thead tr:last-child th{cursor:pointer;user-select:none}.sortable thead tr:last-child th:hover{color:var(--ink)}
+th[aria-sort=ascending]::after{content:" \\25B2";font-size:9px}th[aria-sort=descending]::after{content:" \\25BC";font-size:9px}
+dialog{width:min(860px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--line);border-radius:12px;padding:16px 18px 18px;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.dh{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}.dh h2{font-size:19px;margin:0}.dh .x{margin-left:auto}
+.tfs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+.tfs button{font:inherit;text-align:left;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);padding:8px 10px;cursor:pointer}
+.tfs button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}.tfs b,.tfs span{display:block}.tfs span{font-size:12.5px}
+.lg{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12.5px;color:var(--ink2);margin-bottom:4px}.lg i{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:5px}
+.cv{position:relative}.cv svg{display:block;width:100%;height:auto;touch-action:pan-y}.cv text{fill:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12px;box-shadow:0 3px 12px rgba(0,0,0,.18);white-space:nowrap}
+.tip div{color:var(--ink2)}.tip b{color:var(--ink)}.tip i{display:inline-block;width:12px;border-top:2px solid;vertical-align:middle;margin-right:5px}
+dialog .hist{margin-top:12px}
+@media (max-width:760px){.wrap{padding:12px 12px 40px}.cards{grid-template-columns:1fr}.stat{min-width:0;flex:1 1 40%}.filters label{font-size:12.5px}
+.tab{padding:7px 11px}
+.candles thead{display:none}.candles,.candles tbody{display:block}.candles tr{display:grid;grid-template-columns:44px 1fr;padding:8px 0 8px 14px;border-bottom:1px solid var(--line)}
+.hist .candles tr td,.hist .candles tr>:first-child{border:0;padding:0;position:static;text-align:left;background:none}.candles tr.now{background:var(--chip)}.hist .candles tr.now>:first-child{background:none}
+.candles td:nth-child(1),.candles td:nth-child(2){grid-row:1}.candles td:nth-child(1){grid-column:1/3;font-weight:600}
+.hist .candles td:nth-child(2){grid-column:2;justify-self:end;color:var(--muted)}.candles td:nth-child(2)::after{content:" crossed"}
+.candles td:nth-child(n+3){grid-column:1/3;display:grid;grid-template-columns:44px 1fr}.candles td:nth-child(n+3)>*{grid-column:2;justify-self:start}
+.candles td:nth-child(3)::before{content:"Up"}.candles td:nth-child(4)::before{content:"Down"}
+.tfs button{padding:7px 8px}.tfs span{font-size:11.5px}dialog{padding:12px}}
 """
 
 JS = """
 const tabs=[...document.querySelectorAll('.tab')];
-function show(k){if(!document.getElementById('pane-'+k))k='h1';
- tabs.forEach(t=>t.setAttribute('aria-selected',String(t.dataset.k===k)));
+function show(k){if(!document.getElementById('pane-'+k))k='ov';
+ tabs.forEach(t=>{const on=t.dataset.k===k;t.setAttribute('aria-selected',String(on));
+  if(on){const b=t.parentElement;b.scrollLeft=t.offsetLeft-b.offsetLeft-(b.clientWidth-t.offsetWidth)/2}});
  document.querySelectorAll('.pane').forEach(p=>p.hidden=p.id!=='pane-'+k);
- try{localStorage.setItem('rvwap-tab',k)}catch(e){}}
+ try{localStorage.setItem('rvwap-tab2',k)}catch(e){}}
 tabs.forEach(t=>t.addEventListener('click',()=>{show(t.dataset.k);history.replaceState(null,'','#'+t.dataset.k)}));
-let k0=location.hash.slice(1);if(!k0){try{k0=localStorage.getItem('rvwap-tab')||''}catch(e){k0=''}}
-show(k0||'h1');
+let k0=location.hash.slice(1);if(!k0){try{k0=localStorage.getItem('rvwap-tab2')||''}catch(e){k0=''}}
+show(k0||'ov');
+addEventListener('hashchange',()=>{show(location.hash.slice(1)||'ov');scrollTo(0,0)});
 (function(){const box=document.getElementById('slope-filters');if(!box)return;
  const ids=['f-sym','f-s1h','f-s4h','f-s1d'],sel=ids.map(i=>document.getElementById(i));
  const rows=[...box.parentElement.querySelectorAll('tr[data-sym]')],cnt=document.getElementById('f-count');
@@ -978,32 +1128,150 @@ show(k0||'h1');
 """
 
 
-def render(view, h1, h4, clock1, clock4, state1, state4, rec, rec4, recd, missing, sl=None, clockd=None):
+UI_JS = r"""
+(function(){const $=id=>document.getElementById(id);
+/* overview filters */
+(function(){const ids=['ov-grp','ov-a1','ov-a4','ov-ad'],sel=ids.map($);if(!sel[0])return;
+ const rows=[...document.querySelectorAll('#pane-ov tr[data-grp]')];
+ function apply(){const [g,a,b,c]=sel.map(s=>s.value);let n=0;
+  rows.forEach(r=>{const d=r.dataset,ok=(!g||d.grp.split(' ').includes(g))&&(!a||d.a1===a)&&(!b||d.a4===b)&&(!c||d.ad===c);r.hidden=!ok;if(ok)n++});
+  $('ov-count').textContent='Showing '+n+' of '+rows.length;$('ov-reset').hidden=!sel.some(s=>s.value);
+  try{localStorage.setItem('rvwap-ov-f',JSON.stringify(sel.map(s=>s.value)))}catch(e){}}
+ try{const v=JSON.parse(localStorage.getItem('rvwap-ov-f')||'null');
+  if(Array.isArray(v))v.forEach((x,i)=>{if(sel[i]&&[...sel[i].options].some(o=>o.value===x))sel[i].value=x})}catch(e){}
+ sel.forEach(s=>s.addEventListener('change',apply));$('ov-reset').addEventListener('click',()=>{sel.forEach(s=>s.value='');apply()});apply()})();
+
+/* record filters: a day with no match is hidden, days with a match are opened */
+document.querySelectorAll('.recf').forEach(box=>{const pane=box.closest('.pane'),sel=[...box.querySelectorAll('select')],days=[...pane.querySelectorAll('details.day')];
+ const was=days.map(d=>d.open),rows=pane.querySelectorAll('tr[data-d]').length,clr=box.querySelector('.fbtn'),cnt=box.querySelector('.cnt');
+ function apply(){const on=sel.some(s=>s.value);let n=0,nd=0;
+  days.forEach((d,i)=>{let k=0;d.querySelectorAll('tr[data-d]').forEach(r=>{const ok=sel.every(s=>!s.value||r.dataset[s.dataset.f]===s.value);r.hidden=!ok;if(ok)k++});
+   d.hidden=on&&!k;d.open=on?k>0:was[i];n+=k;if(k)nd++});
+  clr.hidden=!on;cnt.textContent=on?'Showing '+n+' of '+rows+' crosses, on '+nd+' day'+(nd===1?'':'s')+' (day totals still count every cross)':rows+' crosses'}
+ sel.forEach(s=>s.addEventListener('change',apply));clr.addEventListener('click',()=>{sel.forEach(s=>s.value='');apply()});apply()});
+
+/* click a heading to sort */
+document.querySelectorAll('table.sortable').forEach(t=>{const ths=[...t.tHead.rows[t.tHead.rows.length-1].cells],tb=t.tBodies[0];
+ const val=(r,i)=>{const c=r.cells[i],s=('v' in c.dataset?c.dataset.v:c.textContent).trim();
+  if(s===''||s==='–')return null;return /^[+\-]?[\d.]/.test(s)?parseFloat(s):s};
+ ths.forEach((th,i)=>{th.tabIndex=0;const go=()=>{const num=[...tb.rows].some(r=>typeof val(r,i)==='number'),cur=th.getAttribute('aria-sort');
+  const dir=cur?(cur==='descending'?1:-1):(num&&!/ago|cross|same sign/i.test(th.textContent)?-1:1);
+  ths.forEach(x=>x.removeAttribute('aria-sort'));th.setAttribute('aria-sort',dir>0?'ascending':'descending');
+  [...tb.rows].sort((a,b)=>{const x=val(a,i),y=val(b,i);if(x===null||y===null)return (x===null)-(y===null);
+   return dir*(typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y)))}).forEach(r=>tb.appendChild(r))};
+  th.addEventListener('click',go);th.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}})})});
+
+/* pair chart */
+const dlg=$('pd');let data=null,sym='',tf='1H';
+const TFN={'1H':'1H','4H':'4H','1D':'Daily'},CSSV=n=>'var('+n+')',NSV='http://www.w3.org/2000/svg';
+const el=(n,a,p,t)=>{const e=n[0]==='*'?document.createElementNS(NSV,n.slice(1)):document.createElement(n);for(const k in a||{})e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;if(p)p.appendChild(e);return e};
+const when=(m,f)=>new Intl.DateTimeFormat('en-GB',f==='1D'?{timeZone:'America/New_York',weekday:'short',day:'2-digit',month:'short'}:
+ {timeZone:'Asia/Bangkok',weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(m*60000).replace(/,/g,'');
+const tick=(m,f)=>new Intl.DateTimeFormat('en-GB',{timeZone:f==='1D'?'America/New_York':'Asia/Bangkok',day:'numeric',month:'short'}).format(m*60000);
+document.addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b)openPair(b.dataset.p)});
+dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});$('pd-x').addEventListener('click',()=>dlg.close());
+async function openPair(s){sym=s;const k=document.querySelector('.tab[aria-selected=true]').dataset.k;tf=({h4:'4H',rec4:'4H',recd:'1D'})[k]||'1H';
+ $('pd-t').textContent=s;$('pd-px').textContent='';$('pd-b').replaceChildren(el('p',{class:'small mut'},null,'Loading chart…'));if(!dlg.open)dlg.showModal();
+ try{if(!data){const r=await fetch('charts.json?v='+STAMP);if(!r.ok)throw 0;data=await r.json()}if(sym===s)draw()}
+ catch(e){$('pd-b').replaceChildren(el('p',{class:'small'},null,'The chart data could not be loaded. Close this and click the pair again.'))}}
+function draw(){const body=$('pd-b'),dp=data.dp[sym],pip=data.pip[sym],un=pip===1?'pts':'pips',px=data.tf['1H'][sym].c.at(-1);
+ $('pd-px').textContent=px.toFixed(dp);const iv={'1H':'60','4H':'240','1D':'D'}[tf];
+ $('pd-tv').href='https://www.tradingview.com/chart/?symbol='+encodeURIComponent(data.tv[sym])+'&interval='+iv;
+ body.replaceChildren();const g=el('div',{class:'tfs'},body);
+ for(const f of ['1H','4H','1D']){const q=data.tf[f][sym];if(!q||q.c.length<2)continue;const c=q.c.at(-1),r=q.r.at(-1),sl=r-q.r.at(-2),d=(c-r)/pip;
+  const b=el('button',{type:'button','aria-pressed':String(f===tf)},g);el('b',{},b,TFN[f]);
+  el('span',{class:d>=0?'above':'below'},b,(d>=0?'above ':'below ')+(d>=0?'+':'')+d.toFixed(1)+' '+un);
+  el('span',{class:sl>0?'above':sl<0?'below':'mut'},b,sl>0?'▲ slope up':sl<0?'▼ slope down':'slope flat');
+  b.addEventListener('click',()=>{tf=f;draw();$('pd-b').querySelector('[aria-pressed=true]').focus()})}
+ const q=data.tf[tf][sym];if(!q||!q.c.length){el('p',{class:'small'},body,'No '+TFN[tf]+' data for this market.');return}
+ const lg=el('div',{class:'lg'},body);[['--s1','Close'],['--s2',TFN[tf]+' RVWAP']].forEach(([v,t])=>{const s=el('span',{},lg);el('i',{style:'border-color:'+CSSV(v)},s);s.append(t)});
+ el('span',{},lg,'▲ crossed up   ▼ crossed down');
+ const cv=el('div',{class:'cv'},body),W=Math.max(320,cv.clientWidth||800),H=W<520?250:320,R=58,L=4,T=10,B=22,n=q.c.length;
+ const all=q.c.concat(q.r);let lo=Math.min(...all),hi=Math.max(...all);const pad=(hi-lo||1)*.08;lo-=pad;hi+=pad;
+ const X=i=>L+(W-L-R)*(n>1?i/(n-1):.5),Y=v=>T+(H-T-B)*(hi-v)/(hi-lo);
+ const sv=el('*svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':sym+' '+TFN[tf]+' close against its Rolling VWAP, last '+n+' candles'},cv);
+ const raw=(hi-lo)/7,mag=10**Math.floor(Math.log10(raw)),st=[1,2,2.5,5,10].map(m=>m*mag).find(x=>x>=raw);
+ for(let v=Math.ceil(lo/st)*st;v<hi;v+=st){el('*line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:CSSV('--line')},sv);
+  el('*text',{x:W-R+6,y:Y(v)+4},sv,v.toFixed(Math.max(0,Math.min(dp,Math.ceil(-Math.log10(st))+1))))}
+ const nt=W<520?4:6;let at=Array.from({length:nt},(_,k)=>Math.round((n-1)*(k+.5)/nt));
+ if(tf==='1H'){at=q.t.map((m,i)=>i).filter(i=>i&&tick(q.t[i],tf)!==tick(q.t[i-1],tf)&&X(i)>18&&X(i)<W-R-14);let px=-99;at=at.filter(i=>X(i)-px>=(W-L-R)/(nt+1)*.8&&(px=X(i),true))}
+ for(const i of at){el('*text',{x:X(i),y:H-5,'text-anchor':'middle'},sv,tick(q.t[i],tf))}
+ const path=a=>a.map((v,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)).join('');
+ [['--s2',q.r],['--s1',q.c]].forEach(([v,a])=>el('*path',{d:path(a),fill:'none',stroke:CSSV(v),'stroke-width':2,'stroke-linejoin':'round'},sv));
+ q.x.forEach(([i,d])=>{const y=Y(q.c[i])+(d>0?14:-14);el('*path',{d:'M'+(X(i)-5)+' '+(y+4*d)+'h10l-5 '+(-8*d)+'z',fill:CSSV(d>0?'--long':'--short'),stroke:CSSV('--card'),'stroke-width':1},sv)});
+ const hl=el('*line',{y1:T,y2:H-B,stroke:CSSV('--muted'),visibility:'hidden'},sv),tip=el('div',{class:'tip',hidden:''},cv);
+ const mv=e=>{const b=sv.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round(((e.clientX-b.left)*W/b.width-L)/(W-L-R)*(n-1))));
+  hl.setAttribute('x1',X(i));hl.setAttribute('x2',X(i));hl.setAttribute('visibility','visible');tip.replaceChildren();
+  el('div',{},tip,when(q.t[i],tf));[['--s1',q.c[i],'close'],['--s2',q.r[i],'RVWAP']].forEach(([v,x,t])=>{const d=el('div',{},tip);el('i',{style:'border-color:'+CSSV(v)},d);el('b',{},d,x.toFixed(dp));d.append(' '+t)});
+  const cr=q.x.find(a=>a[0]===i);if(cr)el('div',{class:cr[1]>0?'above':'below'},tip,(cr[1]>0?'▲ crossed up':'▼ crossed down')+', grade '+cr[2]);
+  tip.hidden=false;const x=X(i)*b.width/W;tip.style.top='8px';tip.style.left=Math.max(0,x>b.width/2?x-tip.offsetWidth-12:x+12)+'px'};
+ const off=()=>{hl.setAttribute('visibility','hidden');tip.hidden=true};
+ sv.addEventListener('pointermove',mv);sv.addEventListener('pointerdown',mv);sv.addEventListener('pointerleave',off);
+ const h=el('div',{class:'hist'},body),t=el('table',{},h),hr=el('tr',{},el('thead',{},t)),tb=el('tbody',{},t);
+ [[tf==='1D'?'US trading day':'Candle closed (BKK)','l'],['Signal','l'],['Grade',''],['Cross rate',''],['RVWAP',''],['Price now vs cross','']].forEach(([x,c])=>el('th',c?{class:c}:{},hr,x));
+ [...q.x].reverse().forEach(([i,d,gr])=>{const r=el('tr',{},tb),m=(px-q.c[i])*d/pip;el('td',{class:'l'},r,when(q.t[i],tf));
+  el('span',{class:'dir '+(d>0?'LONG':'SHORT')},el('td',{class:'l'},r),d>0?'LONG':'SHORT');el('span',{class:'grade g'+gr},el('td',{},r),gr);
+  el('td',{},r,q.c[i].toFixed(dp));el('td',{},r,q.r[i].toFixed(dp));el('td',{class:m>0?'pos':m<0?'neg':'mut'},r,(m>0?'+':'')+m.toFixed(1)+' '+un)});
+ if(!q.x.length)el('td',{class:'l mut',colspan:6},el('tr',{},tb),'No crosses in these '+n+' candles.')}
+
+/* freshness: say how current the page is, and load the new hour by itself */
+const CLOCK=+document.body.dataset.clock,STAMP=document.body.dataset.stamp.replace(/\D/g,''),fr=$('fresh');let last=Date.now(),bar=null;
+if(location.search)history.replaceState(null,'',location.pathname+location.hash);
+try{const y=sessionStorage.getItem('rvwap-y');if(y!==null){sessionStorage.removeItem('rvwap-y');scrollTo(0,+y)}}catch(e){}
+['pointerdown','keydown','scroll','pointermove'].forEach(n=>addEventListener(n,()=>{last=Date.now()},{passive:true}));
+const hm=t=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Bangkok',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(t);
+function status(){const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(Date.now()).map(x=>[x.type,x.value]));
+ const m=+p.hour*60+ +p.minute,shut=p.weekday==='Sat'||(p.weekday==='Fri'&&m>=1030)||(p.weekday==='Sun'&&m<1090),late=Date.now()-(CLOCK+3600)*1000;
+ fr.classList.toggle('late',!shut&&late>25*6e4);
+ fr.textContent=shut?'Market closed for the weekend':late>25*6e4?'No new candle since '+hm(CLOCK*1000)+': the hourly update is late, or the market is closed for a holiday':
+  late>0?'The '+hm((CLOCK+3600)*1000)+' candle is on its way':'Up to date, next update about '+hm((CLOCK+3600)*1000+7*6e4)}
+function reload(st){try{sessionStorage.setItem('rvwap-y',String(scrollY));sessionStorage.setItem('rvwap-for',st)}catch(e){}
+ location.replace(location.pathname+'?v='+st.replace(/\D/g,'')+location.hash)}
+async function poll(){status();if(Date.now()<(CLOCK+3600)*1000)return;
+ try{const r=await fetch('stamp.txt?v='+Date.now(),{cache:'no-store'});if(!r.ok)return;const st=(await r.text()).trim();
+  if(!/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(st)||st<=document.body.dataset.stamp)return;
+  let tried='';try{tried=sessionStorage.getItem('rvwap-for')||''}catch(e){}
+  if(tried!==st&&!dlg.open&&(document.hidden||Date.now()-last>30000)){reload(st);return}
+  if(!bar){bar=el('button',{type:'button',id:'newbar'},document.body,'New hour is ready: show it');bar.addEventListener('click',()=>reload(st))}}catch(e){}}
+poll();setInterval(poll,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+})();
+"""
+
+
+TABS = [("ov", "Overview"), ("h1", "1H signals"), ("h4", "4H signals"), ("slope", "Slope"), ("rec", "1H record"), ("rec4", "4H record"),
+        ("recd", "Daily record"), ("bt", "Backtest")]
+
+
+def fold_rules(pane):
+    """The long explanation at the top of a tab, folded behind one line."""
+    return re.sub(r'<p class="rule">(.*?)</p>', r'<details class="how"><summary>How to read this</summary><p class="rule">\1</p></details>',
+                  pane, count=1, flags=re.S)
+
+
+def render(view, h1, h4, clock1, clock4, state1, state4, rec, rec4, recd, missing, sl=None, clockd=None, hd=None):
     miss = (f'<p class="small mut">No data this run for: {esc(", ".join(missing))}.</p>' if missing else "")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rolling VWAP Signals</title><style>{CSS}</style></head><body><div class="wrap">
+<title>Rolling VWAP Signals</title><style>{CSS}</style></head><body data-clock="{int(clock1)}" data-stamp="{utc_str(clock1)}"><div class="wrap">
 <header class="top"><h1>Rolling VWAP Signals</h1>
-<span class="meta">1H candle closed {bkk_str(clock1)} Bangkok · updates every hour · 28 FX pairs + 9 indices · <a href="{DESK}">AI Trade Desk →</a></span></header>
+<span class="meta">1H candle closed <b>{bkk_str(clock1)}</b> Bangkok · <span class="fresh" id="fresh" role="status">updates every hour</span> · <a href="{HUB}" target="_top">All Forex dashboards →</a></span></header>
 <div class="tabs" role="tablist">
-<button class="tab" role="tab" data-k="h1" aria-selected="true">Hourly: Daily VWAP + 1H RVWAP</button>
-<button class="tab" role="tab" data-k="slope" aria-selected="false">RVWAP slope: 1H, 4H, Daily</button>
-<button class="tab" role="tab" data-k="rec" aria-selected="false">1H recommendation record</button>
-<button class="tab" role="tab" data-k="rec4" aria-selected="false">4H recommendation record</button>
-<button class="tab" role="tab" data-k="recd" aria-selected="false">Daily (US close) record</button>
-<button class="tab" role="tab" data-k="h4" aria-selected="false">4-hour RVWAP crosses</button>
-<button class="tab" role="tab" data-k="bt" aria-selected="false">Backtest: slope turn + cross</button></div>
+{''.join(f'<button class="tab" role="tab" data-k="{k}" aria-selected="{"true" if k == "ov" else "false"}">{t}</button>' for k, t in TABS)}</div>
 {miss}
-<div class="pane" id="pane-h1">{hourly_tab(view, h1, h4, clock1, state1)}</div>
-<div class="pane" id="pane-slope" hidden>{slope_tab(sl or {}, clock1, clock4, clockd)}</div>
-<div class="pane" id="pane-rec" hidden>{rec_tab(rec, h1, clock1)}</div>
-<div class="pane" id="pane-rec4" hidden>{rec_tab(rec4, h1, clock1, "4H")}</div>
-<div class="pane" id="pane-recd" hidden>{rec_tab(recd, h1, clock1, "1D")}</div>
-<div class="pane" id="pane-h4" hidden>{four_tab(h4, clock4, state4)}</div>
-<div class="pane" id="pane-bt" hidden>{bt_tab()}</div>
+<div class="pane" id="pane-ov">{fold_rules(overview_tab(view, h1, h4, hd or {}, clock1, clock4, clockd))}</div>
+<div class="pane" id="pane-h1" hidden>{fold_rules(hourly_tab(view, h1, h4, clock1, state1))}</div>
+<div class="pane" id="pane-slope" hidden>{fold_rules(slope_tab(sl or {}, clock1, clock4, clockd))}</div>
+<div class="pane" id="pane-rec" hidden>{fold_rules(rec_tab(rec, h1, clock1))}</div>
+<div class="pane" id="pane-rec4" hidden>{fold_rules(rec_tab(rec4, h1, clock1, "4H"))}</div>
+<div class="pane" id="pane-recd" hidden>{fold_rules(rec_tab(recd, h1, clock1, "1D"))}</div>
+<div class="pane" id="pane-h4" hidden>{fold_rules(four_tab(h4, clock4, state4))}</div>
+<div class="pane" id="pane-bt" hidden>{fold_rules(bt_tab())}</div>
 <p class="disc">Generated automatically every hour from TradingView prices. A mechanical signal, not a trade recommendation and not
 financial advice. Levels can be wrong or stale; check the chart before acting.</p>
-</div><script>{JS}{BT_JS}</script></body></html>"""
+</div>
+<dialog id="pd" aria-labelledby="pd-t"><div class="dh"><h2 id="pd-t"></h2><span id="pd-px"></span><a class="small" id="pd-tv" target="_blank" rel="noopener">Open in TradingView</a>
+<button type="button" class="fbtn x" id="pd-x">Close</button></div><div id="pd-b"></div></dialog>
+<script>{JS}{BT_JS}{UI_JS}</script></body></html>"""
 
 
 PRIVACY = {
@@ -1080,14 +1348,14 @@ def main():
     print(f"daily: {len(hd)} symbols, last US close {utc_str(clockd) if clockd else '-'} UTC; new daily recommendations: "
           + (", ".join(f"{x['symbol']} {x['direction']} @{x['date']}" for x in new_recd) or "none"))
 
-    page = render(view, h1, h4, clock1, clock4, state1, state4, rec, rec4, recd, missing, sl, clockd)
+    page = render(view, h1, h4, clock1, clock4, state1, state4, rec, rec4, recd, missing, sl, clockd, hd)
     latest = {"built_utc": utc_str(now), "bar_1h_close_utc": utc_str(clock1), "bar_4h_close_utc": utc_str(clock4),
               "signals_1h": [x for x in state1["signals"] if x["bar_close_utc"] == utc_str(clock1)],
               "signals_4h": [x for x in state4["signals"] if x["bar_close_utc"] == utc_str(clock4)],
               "board": {s: {"close": h1[s].c[-1], "daily_vwap": None if v["dvwap"] is None else round(v["dvwap"], h1[s].dp),
                             "rvwap_1h": None if v["st"]["rvwap"] is None else round(v["st"]["rvwap"], h1[s].dp),
                             "rvwap_4h_side": v["side4"], "price_is": v["align"]} for s, v in view.items()}}
-    files = {"index.html": page, "latest.json": json.dumps(latest, indent=1),
+    files = {"index.html": page, "charts.json": json.dumps(chart_data(h1, h4, hd, clock1), separators=(",", ":")), "latest.json": json.dumps(latest, indent=1),
              "signals_1h.json": json.dumps(state1, indent=0), "signals_4h.json": json.dumps(state4, indent=0),
              REC_FILE: json.dumps(rec, indent=0), "recommendations.csv": rec_csv(rec, h1),
              REC_FILE_4H: json.dumps(rec4, indent=0), "recommendations_4h.csv": rec_csv(rec4, h1),
